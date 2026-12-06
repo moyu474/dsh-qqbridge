@@ -17,6 +17,11 @@
     "httpUrl": "http://127.0.0.1:3000",
     "accessToken": "",
     "followDiscoveredEndpoint": true,
+    "_endpointNote": "锚或其他固定 OneBot 后端设为 false：不发现端点、不从 SnowLuma 读取或写回 token。",
+    "expectedUserId": "",
+    "_accountNote": "可选，预期机器人账号（字符串），不是 ownerQQ；未配置只检查 retcode。",
+    "anchorContainer": "",
+    "_anchorNote": "固定端点（锚）模式下 bridge 探活失败会 docker restart 这个容器名，留空则不重启。",
     "silenceWarnMs": 600000,
     "launcherPath": "",
     "homeDir": ""
@@ -240,6 +245,16 @@
     "feedback": {
       "maxLength": 500,
       "notifyOwnerOnError": false
+    },
+    "selfRepeatGuard": true,
+    "endChat": true,
+    "recency": {
+      "typedRetention": false,
+      "dormant": true
+    },
+    "emotion": {
+      "disappoint": false,
+      "control": true
     },
     "context": {
       "recentLimit": 200,

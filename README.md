@@ -30,6 +30,22 @@
 | **夜间静默 + 不乱补唤醒** | 0:00–7:00 不主动开口，有人 @ 照常醒；重启后不把「过期几小时」的潜水当成现在该醒（04:00 归档重启必踩） |
 | **连发上限 / 唤醒取图 / @ 解析修正** | 详见源码注释，每处都写了踩坑原因 |
 
+### 人格卡结构
+
+同名 `角色.persona.md` 和 `角色.voice.md` 齐全时，先注入 persona，再注入 voice；缺一份则用原 `角色.md`。记忆继续由近况卡和现有记忆库提供，不另建静态 `memory.md`。
+
+从现有原卡生成：`node assets/scripts/split-role-card.mjs`；`--check` 只核对文字与原文行号，`--force` 才会备份并覆盖拆分文件。服务器上用 `--roles-dir` 指向该服务器的原卡目录，保留服务器自己的称呼和内容。控制台可查看、切换拆分人格；编辑、改名、删除按两份文件和回退原卡一起在文件层管理。
+
+### 查询蛰伏记忆
+
+开启 `socialV2.recency.typedRetention` 后，`socialV2.recency.dormant` 默认开启。分类保留期到期的摘要不进普通近况；过期天数为 0–14 时，只在本会话有人明确提起（例如“还记得上次打羽毛球吗？”）或手动查询时返回。过期第 15 天起，近况与这个查询入口都不再返回该条，不删除原历史档案。
+
+```sh
+node assets/scripts/search-dormant-memory.mjs --key group:123 --query "羽毛球"
+```
+
+用实际会话标识替换 `group:123`（私聊用 `private:账号`）。默认读 `assets/state` 和 `assets/config.json`；可通过 `--state`、`--config` 指定其他本地路径。该命令不写盘、不调模型。
+
 只想要干净的上游，直接用 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge)；本仓库的价值在于上面这些实战改动和「一条命令部署」。
 
 ---
@@ -128,7 +144,7 @@ Windows 上如果 pnpm 报符号链接权限错误，把目录复制到 `~/.dsh/
 
 ---
 
-## 装完会跑起来的四个定时任务
+## 装完会跑起来的定时任务
 
 `qqbridge_deploy` 会装好并启用这四组 systemd 单元（漏一个都会静默出问题）：
 
@@ -152,9 +168,30 @@ node recall.mjs github --limit=3    # 最多展开 3 处命中
 
 **往事检索是怎么进 prompt 的**（`src/lite-recall.mjs`）：群聊默认不注入；只有出现「上次 / 之前 / 还记得 / 老梗」这类词，或**她自己**在输出里写了 `recall: "关键词"`（表示这个梗/名字/旧事她不懂）时才查。命中结果按「▸ 时间范围（几天前）」分段、每条带 `MM-DD HH:MM` 和说话人，最多 3 段、每段 10 条、整块 ≤2400 字。**私聊每轮都查**（本地纯计算、0 次 API，只有你们两个人，滥一点没有副作用）。
 
-**群聊与私聊共享记忆、但出口单向**：两边都能检索到对方的记录，可是在群聊里查到的私聊内容会**逐行**标 `〔私聊〕`、段头加「｜私聊」、整段前加硬警告（不许复述任何细节，被追问就装傻）。私聊视角看不到这条警告。物理上仍然分目录存，永不混写。
+**群聊与私聊的往事库物理隔离**：检索只读当前会话自己的目录——群聊只翻群聊、私聊只翻私聊，两个方向都不串。提示词组装（`assets/src/lite-prompt.js`）和模型主动回忆（`assets/src/bridge.js` 的 `recall` 动作）都只传单个会话目录，检索层（`assets/src/lite-recall.mjs`）不再接收目录列表。物理上分目录存，永不混写。
 
 **长话题靠「话头追踪」**（`src/lite-thread.mjs`）：每轮先从最近 12 条算出话题签名，再把窗口外跟它沾边的前因捞回来，拼成「开头锚点 + 中间最要紧的 6 条 + 最近 N 条」，中间如实标出略过多少条。想让这个生效，`socialV2.context.recentLimit`（内存保留条数）别低于 100，默认给的是 200。
+
+### 用锚（Anchor）当协议端的话，另加一个看门狗
+
+锚与 QQ 的长连接会「假活」——进程还在、端口还开着，但 MSF 通道断了以后不再收发，日志也停了；docker daemon 重启时，没写 restart policy 的容器还会直接不起来。这两种都不会自愈，群里表现为静默。
+
+`assets/anchor-watchdog.sh` 每 10 分钟查一次，两种异常重启容器：
+
+1. `/get_login_info` 不通，或返回的 `retcode` 非 0
+2. `anchor.log` 超过 30 分钟没有新行（正常时每 30 秒都有 `[watch]` 或 `[msf]`）
+
+20 分钟内重启过就跳过，避免崩溃时反复拉容器。它只重启容器，不动 bridge——bridge 自己会重连。
+
+```bash
+install -m 755 anchor-watchdog.sh /root/qq-bridge/anchor-watchdog.sh
+( crontab -l 2>/dev/null | grep -v anchor-watchdog; \
+  echo '*/10 * * * * /root/qq-bridge/anchor-watchdog.sh >/dev/null 2>&1' ) | crontab -
+```
+
+可用环境变量覆盖：`ANCHOR_HOME`（默认 `$HOME/anchor-home`）、`ANCHOR_CONTAINER`（默认 `anchor-test`）、`ANCHOR_HTTP`（默认 `http://127.0.0.1:3000`）、`ANCHOR_STALE_SEC`、`ANCHOR_COOLDOWN_SEC`。日志写在 `$ANCHOR_HOME/anchor-watchdog.log`。
+
+它不管扫码。如果登录态被作废，重启后会停在二维码，脚本会一直重启却永远不出现「正常」——那时该去扫码，把 cron 停掉：`crontab -l | grep -v anchor-watchdog | crontab -`。
 
 ---
 

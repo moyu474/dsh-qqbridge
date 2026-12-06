@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createImageHistory, validateImageReplies } from './lite-vision.mjs';
-import { createLitePrompt } from './lite-prompt.js';
+import { createLitePrompt, createLiteReplyLookup, stripLiteInnerMonologue } from './lite-prompt.js';
 
 test('图片历史会话隔离、有界及过期', () => {
   let now = 0; const h = createImageHistory({ttl: 100, limit: 2, now: () => now});
@@ -67,7 +67,7 @@ test('动作执行过滤拆行保持引用，部分发送失败不写历史', as
  const src=fs.readFileSync(new URL('./bridge.js',import.meta.url),'utf8');
  const a=src.indexOf('  async function applyLiteActionsV2('), b=src.indexOf('\n  // ── 每日人民币额度',a);
  const puts=[], sent=[]; let fail=false;
- const context={cfg:{socialV2:{send:{}}},litePrompt:{cleanLiteReplyText:x=>String(x).trim()},SENSITIVE_RE:/秘密/,log(){},computeGapsV2:()=>[],resolveReplyInfo:async()=>true,
+ const context={createLiteReplyLookup,stripLiteInnerMonologue,cfg:{socialV2:{send:{}}},litePrompt:{cleanLiteReplyText:x=>String(x).trim()},SENSITIVE_RE:/秘密/,log(){},computeGapsV2:()=>[],resolveReplyInfo:async()=>true,
   liteImageHistory:{put:(...v)=>puts.push(v)},recordSentMessagesV2(){},markPresenceV2(){},applySendFinishV2:async()=>null,saveSocialV2State(){},fs:{appendFileSync(){}},TOOL_LOG_FILE:'unused',
   sendMessagesV2:async (_key, messages, _delays, _reply, _at, routes)=>{if(fail){const e=Error('fail');e.sent=[messages[0]];throw e} sent.push({messages,routes}); return messages;}};
  const apply=vm.runInNewContext('('+src.slice(a,b).trim()+')',context);
@@ -111,16 +111,16 @@ test('真实 deliver 图片校验重试、计费和安全收尾', async () => {
  const src=fs.readFileSync(new URL('./bridge.js',import.meta.url),'utf8');
  const a=src.indexOf('  async function deliverLiteV2('), b=src.indexOf('  function findMessageMedia(',a);
  for(const outcome of ['bad','valid','throw']) {
-  const st={recentMessages:[]}; let calls=0,bills=0,applied;
+  const st={recentMessages:[]}; let calls=0,bills=0,applied,trace;
   const selected=[{source:{_seq:1},hash:'a',bytes:1,mime:'image/png'},{source:{_seq:2},hash:'b',bytes:1,mime:'image/png'}];
   const bad={reply:[{text:'这图',imageRef:'img9'}],wake:{mode:'diving'}};
   const valid={reply:[{text:'这图',imageRef:'img1',replyTo:'m1'},{text:'那图',imageRef:'img2',replyTo:'m2'}],wake:{mode:'diving'}};
-  const ctx={litePrompt:{liteConfig:()=>({enabled:true}),buildLiteSystemPrompt:()=>'',buildLiteUserMessage:(_k,_r,_s,_re,_sw,_seq,_f,map)=>{map.set('m1',{messageId:'1'});map.set('m2',{messageId:'2'});return '问题'},parseLiteActions:JSON.parse},getSocialV2State:()=>st,buildWakeSnapshotV2:()=>({messages:[],readThroughSeq:1}),resolveMediaList:async()=>[],videoMod:{findVideoSourceV2:()=>null},prepareLiteImages:()=>({selected}),liteImageHistory:{get:()=>''},validateImageReplies,log(){},recordLiteUsage:()=>bills++,noteModelMessagesV2:()=>1,dumpLiteTurn(){},usageTotal:()=>0,
+  const ctx={STATE_DIR:'.',readDailyStyleHint:()=>'',litePrompt:{liteConfig:()=>({enabled:true}),buildLiteSystemPrompt:()=>'',buildLiteUserMessage:(_k,_r,_s,_re,_sw,_seq,_f,map)=>{map.set('m1',{messageId:'1'});map.set('m2',{messageId:'2'});return '问题'},parseLiteActions:JSON.parse},getSocialV2State:()=>st,buildWakeSnapshotV2:()=>({messages:[],readThroughSeq:1}),resolveMediaList:async()=>[],videoMod:{findVideoSourceV2:()=>null},prepareLiteImages:()=>({selected}),liteImageHistory:{get:()=>''},validateImageReplies,log(){},recordLiteUsage:()=>bills++,noteModelMessagesV2:()=>1,dumpLiteTurn(_st,_reason,details){trace=details},usageTotal:()=>0,
    callLiteApi:async()=>{calls++;if(calls===2&&outcome==='throw') throw Error('timeout');return {text:JSON.stringify(calls===1||outcome==='bad'?bad:valid),usage:{},model:'x'}},
    applyLiteActionsV2:async(_k,_s,actions)=>{applied=actions;return {sent:actions.reply.length,finish:{ok:true},errors:[]}}};
-  const deliver=vm.runInNewContext('('+src.slice(a,b).trim()+')',ctx);
+  const deliver=vm.runInNewContext(src.slice(a,b).trim()+'\ndeliverLiteV2',ctx);
   const report=await deliver('group:1','question',[{_seq:1},{_seq:2}]);
-  assert.equal(report.sent,outcome==='valid'?2:1); assert.equal(bills,outcome==='throw'?1:2); assert.equal(calls,2);
+  assert.equal(report.sent,outcome==='valid'?2:1); assert.equal(bills,outcome==='throw'?1:2); assert.equal(calls,2); assert.equal(trace.calls,2);
   assert.deepEqual(JSON.parse(JSON.stringify(applied.wake)),{mode:'diving'}); assert.equal(report.finish.ok,true); assert.equal(st.__liteReadThrough,undefined);
  }
 });

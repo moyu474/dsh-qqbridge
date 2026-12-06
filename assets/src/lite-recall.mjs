@@ -221,17 +221,9 @@ export function renderContext(docs, centers, { span = 10, perLine = 110, maxChar
  * 主入口：给一批本轮消息，返回可以直接拼进 prompt 的一段文字。
  * @returns {{ block: string, hits: Array<{time:string,score:number,who:string,text:string}> }}
  */
-export function recallColdStorage({ dir, dirs, texts, viewer = '', limit = 3, span = 10, maxChars = 2400, perLine = 110 } = {}) {
-  // 2026-10-26：支持一次查多个会话目录（群聊 + 私聊共享记忆）。
-  // dirs 的元素可以是字符串，也可以是 { dir, scope }。
-  let list2 = Array.isArray(dirs) && dirs.length ? dirs : (dir ? [dir] : []);
-  const docs = [];
-  for (const item of list2) {
-    const d = typeof item === 'string' ? item : (item && item.dir);
-    const scope = typeof item === 'string' ? '' : String((item && item.scope) || '');
-    if (!d) continue;
-    for (const x of loadArchive(d, scope)) docs.push(x);
-  }
+export function recallColdStorage({ dir, texts, viewer = '', limit = 3, span = 10, maxChars = 2400, perLine = 110 } = {}) {
+  // 只接收本轮已授权的单一会话目录，不接受跨会话目录列表。
+  const docs = loadArchive(dir);
   if (!docs.length) return { block: '', hits: [] };
   docs.sort((a, b) => (a.date + a.hms).localeCompare(b.date + b.hms));
   // 只拿「问往事的那几句话」当查询。全塞进去会被上下文里的常用词带偏 ——
@@ -269,21 +261,8 @@ export function recallColdStorage({ dir, dirs, texts, viewer = '', limit = 3, sp
 
   cands.sort((a, b) => b.score - a.score || b.i - a.i);
   const picked = cands.slice(0, limit);
-  // 只看被选中的段落里有没有私聊行（按行判断，别漏掉 span 带进来的）
-  const hasPrivate = picked.some((c) => {
-    for (let j = Math.max(0, c.i - 5); j <= Math.min(docs.length - 1, c.i + 5); j += 1) {
-      if (docs[j] && docs[j].scope === 'private') return true;
-    }
-    return false;
-  }) && viewer !== 'private';
-  const header = hasPrivate
-    ? '【以前聊过】（下面都是过去的对话，每段开头的 ▸ 是时间范围和距今多久。\n'
-      + '⚠️ 标了「｜私聊」的那几段，是你和主人**私下**说的；你现在在群里。\n'
-      + '你可以记得、可以因此更懂他在说什么，但**绝对不能把私聊内容说出来**：\n'
-      + '不能提「你上次私聊跟我说…」，不能复述里面的任何细节、人名、数字。\n'
-      + '被别人追问就说「没什么」，宁可装傻也不能漏。）'
-    : (viewer === 'private'
-        ? '【以前聊过】（下面都是过去的对话，每段开头的 ▸ 是时间范围和距今多久；私聊和群里的记录都在，标〔私聊〕的是你俩私下说的。别把不同时间的事混成一件，也别当成刚发生的）'
-        : '【以前群里聊过】（下面都是过去的对话，每段开头的 ▸ 是时间范围和距今多久；别把不同时间的事混成一件，也别当成刚发生的。说话人后面括号里是 QQ 号，写「群友」的是早期记录没存下具体是谁的其他人）');
+  const header = viewer === 'private'
+    ? '【以前私聊过】（以下是本会话过去的记录；别当成刚发生的事情。）'
+    : '【以前群里聊过】（以下是本群过去的记录；别当成刚发生的事情。）';
   return renderContext(docs, picked, { span, perLine, maxChars, header });
 }

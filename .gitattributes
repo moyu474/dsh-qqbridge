@@ -1,0 +1,7 @@
+* text=auto
+
+# 这些文件会被直接拷到 Linux 上执行，必须是 LF。
+# Windows 上 core.autocrlf=true 会把 checkout 出来的脚本换成 CRLF，
+# 传到服务器就报 bad interpreter: /bin/bash^M。钉死。
+*.sh text eol=lf
+*.py text eol=lf

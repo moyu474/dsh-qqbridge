@@ -7,37 +7,38 @@ set -u
 BASE="$(cd "$(dirname "$0")" && pwd)"
 STAMP=$BASE/state/watchdog-alert-stamp
 LOG=$BASE/state/watchdog.log
-BOT_IP=172.17.0.2
 
 log() { echo "$(date "+%Y-%m-%d %H:%M:%S")  $*" >> "$LOG"; }
 
 problems=()
 
-CODE=$(curl -s -m 8 -o /dev/null -w "%{http_code}" -X POST "http://$BOT_IP:3000/get_login_info" \
-  -H "content-type: application/json" -d "{}" 2>/dev/null || echo 000)
-[ "$CODE" != "200" ] && problems+=("OneBot 无响应（HTTP $CODE）")
-
+# 进程活着时读同一快照；不在线时仍用同一判定函数独立探测 HTTP 和账号。
+report=$("${NODE_BIN:-node}" "$BASE/scripts/watchdog-health.mjs" "$BASE")
+rc=$?
+while IFS= read -r line; do
+  case "$line" in
+    "NOTE "*) log "${line#NOTE }" ;;
+    "FAIL "*) problems+=("${line#FAIL }") ;;
+  esac
+done <<< "$report"
+if (( rc != 0 && ${#problems[@]} == 0 )); then problems+=("健康检查程序未能完成"); fi
 systemctl is-active --quiet qqbridge || problems+=("qqbridge 服务没在运行")
 
-if [ -f "$BASE/state/health.json" ]; then
-  # 2026-11-03：只信 10 分钟内的状态。bridge 重启/恢复后 health.json 可能还停在旧的
-  # ok:false，watchdog 会据此误报（21:30 那封「已经好了还在报掉线」就是这么来的）。
-  HEALTH_FRESH=$(python3 -c "import json,sys,time; d=json.load(open(sys.argv[1])); print('1' if time.time()*1000-d.get('updatedAt',0) < 600000 else '0')" "$BASE/state/health.json" 2>/dev/null || echo 1)
-  if [ "$HEALTH_FRESH" = "1" ]; then
-    grep -q "\"ok\": *false" "$BASE/state/health.json" && problems+=("health.json 记录为掉线")
-  else
-    log "health.json 超过 10 分钟没更新，跳过判断（避免读到重启前的旧状态）"
-  fi
-fi
-
 if [ ${#problems[@]} -eq 0 ]; then
-  log "正常（端口 $CODE）"
+  log "未发现已确认的异常；未确认项见单独日志"
   rm -f "$STAMP"
   exit 0
 fi
 
 MSG=$(printf "%s\n" "${problems[@]}")
 log "异常：$MSG"
+
+# 2026-11-22：静默开关。换协议端/调研期间不想每小时收信时，touch state/alert-mute 即可，
+# 只记日志不发邮件；删掉该文件立刻恢复。
+if [ -f "$BASE/state/alert-mute" ]; then
+  log "告警已静默（state/alert-mute 存在），只记日志不发邮件"
+  exit 0
+fi
 
 now=$(date +%s)
 last=0
@@ -47,6 +48,6 @@ if [ $((now - last)) -lt 3600 ]; then
   exit 0
 fi
 
-BODY=$(printf "机器人 掉线了\n\n检测到的问题：\n%s\n\n检查时间：%s\n\n处理：跟我说一声要一张新二维码扫码登录。\n" "$MSG" "$(date "+%Y-%m-%d %H:%M:%S")")
-printf "%s" "$BODY" | python3 "$BASE/notify-mail.py" "机器人掉线了（看门狗）" >> "$LOG" 2>&1
+BODY=$(printf "桥接健康告警\n\n%s\n\n检查时间：%s\n" "$MSG" "$(date "+%Y-%m-%d %H:%M:%S")")
+printf "%s" "$BODY" | python3 "$BASE/notify-mail.py" "桥接健康异常（看门狗）" >> "$LOG" 2>&1
 echo "$now" > "$STAMP"

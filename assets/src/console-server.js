@@ -1,6 +1,7 @@
 // 控制台 HTTP 服务（管理后台）。
 // 从 bridge.js 拆出：原来它是 main() 里的一个 3990 行闭包，
 // 现在改为依赖注入；可变闭包状态通过 shared 的 getter/setter 读写。
+import { freshSnapshot } from './connection-health.mjs';
 import { text } from '@snowluma/sdk';
 import { buildSlangContext, createSlangEntry, mergeEvidence, SLANG_STATUS } from './slang-learner.js';
 import { formatStickerList, buildStickerContext, buildStickerStrategyHint } from './sticker-lib.js';
@@ -26,11 +27,11 @@ export function createConsoleServer(deps) {
     readJsonSafe, readPresetPromptText, readRoleContent, readRoleState, readThroughSeqV2, readToolLog,
     reconcileSessionPolicies, recordSentMessagesV2, redactKnownTokensOnly, refreshAllDefaultWakeConfigsV2,
     refreshMode, releaseLock, replyTimingV2, requestedReadThroughSeqV2, resolveReplyInfo,
-    resolveReplyTargetV2, resolveVoicePathForOperator, resolveVoicePathForV2, retireSession, roleFilePath,
+    resolveReplyTargetV2, resolveVoicePathForOperator, resolveVoicePathForV2, retireSession, roleFilePath, hasRoleCard, hasSplitRoleFile,
     roleSummaries, roleWarnings, runSlangExtraction, runSlangResearch, sanitizeRoleName, saveSlangStore,
     saveSocialV2State, saveState, scheduleProactiveCheckV2, scheduleReplyCheckV2, selfIdentityTextV2,
     sendMessagesV2, sendStickerV2, sendVoiceForV2, sendVoiceV2, sendWakePromptV2, setInitialPrompt,
-    setStickerRemarkV2, setupSleepTimerV2, shouldBlockSilentReply, snowlumaHealthSnapshot, socialState,
+    setStickerRemarkV2, setupSleepTimerV2, shouldBlockSilentReply, socialState,
     stickerEnabled, stopRetiredSessionWork, suggestQuietMsV2, syncStickerLibrary, unquoteJsonString,
     v2ToolEnabled, validateRoleContent, validateRoleName, verifyVoiceMessageSent, voiceBudgetCheck,
     voiceBudgetCommit, voiceCfg, voiceLibrary, withTimeout, writeRoleContent, writeRoleState,
@@ -371,6 +372,7 @@ export function createConsoleServer(deps) {
             });
             return;
           }
+          const health = readJsonSafe(path.join(STATE_DIR, 'health.json'), null);
           sendJson({
             mode: shared.currentMode,
             closedAgentPreset: shared.closedAgentPreset,
@@ -383,7 +385,9 @@ export function createConsoleServer(deps) {
             socialV2Paused: socialV2.paused,
             // 上游健康只给操作者看：它包含网关诊断信息（good/hint），
             // 属于管理侧观测，不该进 QQ 会话里那个受限的智能体视图。
-            snowluma: snowlumaHealthSnapshot(),
+            health,
+            healthFresh: freshSnapshot(health),
+            snowluma: health?.upstream ?? null, // 原接口也读同一份快照
             activity: readActivityTail(100)
           });
           return;
@@ -459,7 +463,7 @@ export function createConsoleServer(deps) {
           const rs = readRoleState();
           if (body.role && typeof body.role === 'string') {
             const name = sanitizeRoleName(body.role);
-            if (!fs.existsSync(path.join(ROOT, 'roles', name + '.md'))) {
+            if (!hasRoleCard(name)) {
               sendJson({ ok: false, error: `角色「${name}」不存在（roles/${name}.md）` }, 400);
               return;
             }
@@ -499,7 +503,7 @@ export function createConsoleServer(deps) {
         if (req.method === 'GET' && url.pathname === '/api/roles/content') {
           let name;
           try { name = validateRoleName(url.searchParams.get('name')); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
-          if (!fs.existsSync(roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return; }
+          if (!hasRoleCard(name)) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return; }
           const content = readRoleContent(name);
           sendJson({
             ok: true,
@@ -533,7 +537,7 @@ export function createConsoleServer(deps) {
           let name; let content;
           try { name = validateRoleName(body.name); content = validateRoleContent(body.content); }
           catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
-          if (fs.existsSync(roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」已存在` }, 400); return; }
+          if (hasRoleCard(name) || hasSplitRoleFile(name)) { sendJson({ ok: false, error: `人格「${name}」已存在` }, 400); return; }
           writeRoleContent(name, content);
           log(`控制台：创建人格「${name}」（${content.length} 字符）`);
           sendJson({ ok: true, role: name, warnings: roleWarnings(content) });
@@ -544,7 +548,8 @@ export function createConsoleServer(deps) {
           let name; let content;
           try { name = validateRoleName(body.name); content = validateRoleContent(body.content); }
           catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
-          if (!fs.existsSync(roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return; }
+          if (hasSplitRoleFile(name)) { sendJson({ ok: false, error: '该人格由 persona/voice 文件管理，请编辑对应文件' }, 409); return; }
+          if (!hasRoleCard(name)) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return; }
           writeRoleContent(name, content);
           log(`控制台：更新人格「${name}」（${content.length} 字符）`);
           sendJson({ ok: true, role: name, chars: content.length, warnings: roleWarnings(content) });
@@ -556,8 +561,11 @@ export function createConsoleServer(deps) {
           try { from = validateRoleName(body.from); to = validateRoleName(body.to); }
           catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
           if (from === to) { sendJson({ ok: true, role: to, renamed: false }); return; }
-          if (!fs.existsSync(roleFilePath(from))) { sendJson({ ok: false, error: `人格「${from}」不存在` }, 404); return; }
-          if (fs.existsSync(roleFilePath(to))) { sendJson({ ok: false, error: `人格「${to}」已存在` }, 400); return; }
+          if (hasSplitRoleFile(from) || hasSplitRoleFile(to)) {
+            sendJson({ ok: false, error: '涉及拆分人格，请在文件层一并管理原卡与 persona/voice 文件' }, 409); return;
+          }
+          if (!hasRoleCard(from)) { sendJson({ ok: false, error: `人格「${from}」不存在` }, 404); return; }
+          if (hasRoleCard(to)) { sendJson({ ok: false, error: `人格「${to}」已存在` }, 400); return; }
           fs.renameSync(roleFilePath(from), roleFilePath(to));
           const rs = readRoleState();
           const switched = rs.role === from;
@@ -570,7 +578,8 @@ export function createConsoleServer(deps) {
           const body = await readBody();
           let name;
           try { name = validateRoleName(body.name); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
-          if (!fs.existsSync(roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return; }
+          if (hasSplitRoleFile(name)) { sendJson({ ok: false, error: '该人格由 persona/voice 文件管理，请在文件层一并处理' }, 409); return; }
+          if (!hasRoleCard(name)) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return; }
           fs.rmSync(roleFilePath(name));
           const rs = readRoleState();
           const cleared = rs.role === name;

@@ -11,6 +11,46 @@
 //   ## 分条方式 〔一代〕        → 只在 reserved/chat 注入
 //   ## 你是谁                   → 两种模式都注入
 // 标记会在注入前从标题里去掉，模型看到的始终是干净的小节标题。
+import fs from 'node:fs';
+import path from 'node:path';
+
+export function roleSplitPaths(dir, name) {
+  return ['persona', 'voice'].map(part => path.join(dir, name + '.' + part + '.md'));
+}
+
+export function roleCardSource(dir, name) {
+  if (typeof name !== 'string' || !/^[\w\u4e00-\u9fff-]+$/.test(name)) return null;
+  const statFile = file => {
+    try {
+      const stat = fs.lstatSync(file);
+      return stat.isFile() ? { file, stat } : null;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  const pair = roleSplitPaths(dir, name).map(statFile);
+  if (pair.every(Boolean)) return { split: true, files: pair };
+  const legacy = statFile(path.join(dir, name + '.md'));
+  return legacy ? { split: false, files: [legacy] } : null;
+}
+
+export function listRoleCardNames(dir) {
+  const names = new Set(fs.readdirSync(dir).filter(file => file.endsWith('.md'))
+    .map(file => file.replace(/(?:\.(?:persona|voice))?\.md$/, ''))
+    .filter(name => name !== 'README'));
+  return [...names].filter(name => roleCardSource(dir, name))
+    .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+}
+
+export function readRoleCardParts(source) {
+  return source.files.map(({ file }) => fs.readFileSync(file, 'utf8'));
+}
+
+export function joinRoleCardParts(parts) {
+  return parts.length <= 1 ? (parts[0] ?? '') : parts.map(s => s.trim()).filter(Boolean).join('\n\n');
+}
+
 export const ROLE_INJECT_MODES = ['v1', 'v2'];
 
 // 模式标记：`〔二代〕` / `[v2]` / `（reserved2）` 等写法都认。

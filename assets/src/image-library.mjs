@@ -12,13 +12,14 @@ export function imageConfig(cfg = {}) {
 export function cleanLabel(value, max = 60) {
   return Array.from(String(value ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\ufeff]+/gu, ' ').trim()).slice(0, max).join('');
 }
+export const UNNAMED_STICKER_TAG = '未命名';
 const order = (a, b) => (Number(a.useCount) || 0) - (Number(b.useCount) || 0);
 export function materialLabels(entries, limit = 60) {
   const seen = new Set(), labels = [];
   if (!(limit > 0)) return labels;
   for (const e of [...entries].sort(order)) for (const text of [e.localNote, ...(Array.isArray(e.tags) ? e.tags : [])]) {
     const label = cleanLabel(text);
-    if (!label || seen.has(label)) continue;
+    if (!label || label === UNNAMED_STICKER_TAG || seen.has(label)) continue;
     seen.add(label); labels.push(label);
     if (labels.length >= limit) return labels;
   }
@@ -27,7 +28,7 @@ export function materialLabels(entries, limit = 60) {
 export function matchMaterial(entries, label) {
   if (typeof label !== 'string') return null;
   const wanted = cleanLabel(label);
-  if (!wanted) return null;
+  if (!wanted || wanted === UNNAMED_STICKER_TAG) return null; // 人工待补标，不是可发送的素材名。
   const pick = a => a.sort(order)[0] || null;
   // “tags 包含”指数组成员，不从图片描述或子串猜测。
   return pick(entries.filter(e => cleanLabel(e.localNote) === wanted))
